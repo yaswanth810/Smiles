@@ -42,7 +42,7 @@ const GoFundSmiles = ({ wallet }: GoFundSmilesProps) => {
         setTotalFunds(parseFloat(formattedTotalFunds).toFixed(2));
 
         // Fetch user balance
-        const signer = provider.getSigner();
+        const signer = await provider.getSigner();
         const userAddress = await signer.getAddress();
         const userBalanceRaw = await usdcContract.balanceOf(userAddress);
         const formattedUserBalance = ethers.utils.formatUnits(userBalanceRaw, decimals);
@@ -67,7 +67,7 @@ const GoFundSmiles = ({ wallet }: GoFundSmilesProps) => {
     setLoading(true);
     try {
       const provider = await wallet.getEthersProvider();
-      const signer = provider.getSigner();
+      const signer = await provider.getSigner();
       const usdcContract = new ethers.Contract(USDC_ADDRESS, USDC_ABI, signer);
 
       const decimals = await usdcContract.decimals();
@@ -135,11 +135,9 @@ const GoFundSmiles = ({ wallet }: GoFundSmilesProps) => {
               <span className="font-semibold">Total Funds Raised: </span>
               <span className="font-bold">
                 {totalFunds} 
-                <img
-                  src="https://cryptologos.cc/logos/usd-coin-usdc-logo.png"
-                  alt="USDC"
-                  className="inline h-4 w-4 ml-1 mb-1"
-                />
+                <div className="inline-flex items-center justify-center h-4 w-4 ml-1 mb-1 bg-blue-500 rounded-full text-white text-xs font-bold">
+                  $
+                </div>
               </span>
             </div>
           </div>
@@ -149,11 +147,9 @@ const GoFundSmiles = ({ wallet }: GoFundSmilesProps) => {
               <span className="text-sm font-medium text-gray-600">Your Balance:</span>
               <span className="font-bold flex items-center gap-1">
                 {userBalance}
-                <img
-                  src="https://cryptologos.cc/logos/usd-coin-usdc-logo.png"
-                  alt="USDC"
-                  className="inline h-4 w-4"
-                />
+                <div className="inline-flex items-center justify-center h-4 w-4 bg-blue-500 rounded-full text-white text-xs font-bold">
+                  $
+                </div>
               </span>
             </div>
             
@@ -175,11 +171,9 @@ const GoFundSmiles = ({ wallet }: GoFundSmilesProps) => {
                   >
                     MAX
                   </Button>
-                  <img
-                    src="https://cryptologos.cc/logos/usd-coin-usdc-logo.png"
-                    alt="USDC"
-                    className="inline h-5 w-5"
-                  />
+                  <div className="inline-flex items-center justify-center h-5 w-5 bg-blue-500 rounded-full text-white text-sm font-bold">
+                    $
+                  </div>
                 </div>
               </div>
               <Button

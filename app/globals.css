@@ -1,6 +1,52 @@
-@import 'tailwindcss/base';
-@import 'tailwindcss/components';
-@import 'tailwindcss/utilities';
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom loading overlay */
+.bg-loading-overlay {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+/* Shimmer animation for loading states */
+@keyframes shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* Neubrutalist design utilities */
+.neubrutalist-shadow {
+  box-shadow: 4px 4px 0px 0px rgba(0, 0, 0, 1);
+}
+
+.neubrutalist-shadow-lg {
+  box-shadow: 8px 8px 0px 0px rgba(0, 0, 0, 1);
+}
+
+.neubrutalist-shadow-hover {
+  box-shadow: 6px 6px 0px 0px rgba(0, 0, 0, 1);
+}
+
+.neubrutalist-shadow-active {
+  box-shadow: 2px 2px 0px 0px rgba(0, 0, 0, 1);
+}
+
+/* Custom button animations */
+.btn-neubrutalist {
+  transition: all 0.1s ease;
+  transform: translateY(0);
+}
+
+.btn-neubrutalist:hover {
+  transform: translateY(-2px);
+}
+
+.btn-neubrutalist:active {
+  transform: translateY(1px);
+}
 
 .tlui-help-menu {
 	display: none !important;

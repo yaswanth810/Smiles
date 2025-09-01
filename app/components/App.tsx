@@ -9,14 +9,25 @@ import { usePrivy, useWallets } from '@privy-io/react-auth';
 import { ethers } from 'ethers';
 import { ImageGrid } from './ImageGrid';
 import { initCamera, uploadImage, compressImage, loadExistingPhotos, handleSmileBack, deletePhoto } from '../utils/camera';
+import { loadFaceDetectionModels, detectSmileInVideo, SmileDetectionResult } from '../utils/faceDetection';
 import GoFundSmiles from './GoFundSmiles';
 import { NOUNS_SVG } from '../constants/nouns';
+import { SmileMeter } from '@/components/ui/smile-meter';
+import { CameraOverlay } from '@/components/ui/camera-overlay';
+import { Progress } from '@/components/ui/progress';
 
-// Initialize Supabase client
-const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-)
+// Initialize Supabase client (singleton pattern to avoid multiple instances)
+let supabaseInstance: any = null;
+const getSupabaseClient = () => {
+  if (!supabaseInstance) {
+    supabaseInstance = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    );
+  }
+  return supabaseInstance;
+};
+const supabase = getSupabaseClient();
 
 // Add your contract ABI and address
 const CONTRACT_ADDRESS = "0xf5526Ff322FBE97c31160A94A380093151Aa442F";
@@ -67,6 +78,12 @@ const App = () => {
   const [uploadStatus, setUploadStatus] = useState<string | React.ReactNode>('');
   const [processedImages] = useState(new Set<string>());
   const [nounsFilterEnabled, setNounsFilterEnabled] = useState(false);
+  const [smileDetection, setSmileDetection] = useState<SmileDetectionResult>({
+    isSmiling: false,
+    confidence: 0,
+    faceDetected: false
+  });
+  const detectionIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     const savedValue = localStorage.getItem('nounsFilterEnabled') === 'true';
@@ -76,6 +93,7 @@ const App = () => {
   useEffect(() => {
     loadExistingPhotos().then(setImages);
     initCamera(videoRef);
+    loadFaceDetectionModels(); // Pre-load face detection models
     
     const initContract = async () => {
       if (!authenticated || wallets.length === 0) return;
@@ -121,7 +139,7 @@ const App = () => {
           throw new Error('Failed to switch to Base network');
         }
 
-        const signer = updatedProvider.getSigner();
+        const signer = await updatedProvider.getSigner();
         const smilePleaseContract = new ethers.Contract(
           CONTRACT_ADDRESS,
           CONTRACT_ABI,
@@ -135,11 +153,21 @@ const App = () => {
           console.error('Contract verification failed:', error);
           throw new Error('Failed to connect to contract on Base');
         }
+        
+        setUploadStatus(''); // Clear any status messages after successful init
 
         // Add event listener after contract is initialized
         if (smilePleaseContract) {
           smilePleaseContract.on("SmileAnalysisReceived", 
             async (requestId: string, photoUrl: string, smileScore: number) => {
+              console.log('Oracle response received:', { requestId, photoUrl, smileScore });
+              
+              // Clear timeout if Oracle responds
+              if ((window as any).currentAnalysisTimeout) {
+                clearTimeout((window as any).currentAnalysisTimeout);
+                (window as any).currentAnalysisTimeout = null;
+              }
+              
               // Check if we've already processed this image
               if (processedImages.has(photoUrl)) {
                 console.log('Already processed this image, skipping:', photoUrl);
@@ -221,9 +249,10 @@ const App = () => {
                 setUploadStatus(`${message} `);
               }
               
+              // Clear loading state and status
+              setLoading(false);
               setTimeout(() => {
                 setUploadStatus('');
-                setLoading(false);
               }, 3000);
             }
           );
@@ -236,8 +265,29 @@ const App = () => {
     };
 
     initContract();
-
+    
+    // Start real-time smile detection
+    const startSmileDetection = () => {
+      if (detectionIntervalRef.current) {
+        clearInterval(detectionIntervalRef.current);
+      }
+      
+      detectionIntervalRef.current = setInterval(async () => {
+        if (videoRef.current && videoRef.current.readyState === 4) {
+          const result = await detectSmileInVideo(videoRef.current);
+          setSmileDetection(result);
+        }
+      }, 200); // Check every 200ms
+    };
+    
+    // Start detection after a short delay to ensure video is ready
+    const timer = setTimeout(startSmileDetection, 2000);
+    
     return () => {
+      clearTimeout(timer);
+      if (detectionIntervalRef.current) {
+        clearInterval(detectionIntervalRef.current);
+      }
       // Cleanup event listener
       if (contract) {
         contract.removeAllListeners("SmileAnalysisReceived");
@@ -353,9 +403,33 @@ const App = () => {
       });
 
       setUploadStatus('Your smile is being submitted on-chain... 😊');
-      await tx.wait(1);
+      const receipt = await tx.wait(1);
+      console.log('Transaction confirmed:', receipt);
       
-      setUploadStatus('On-chain ai analysis in progress... 😊');
+      setUploadStatus('Waiting for AI Oracle response... 🤖 (This may take 30-60 seconds)');
+      
+      // Add timeout fallback for Oracle response
+      const timeoutId = setTimeout(() => {
+        console.log('Oracle timeout reached for:', uploadResult.url);
+        setImages(prev => prev.map(img => {
+          if (img.url === uploadResult.url && img.isLoading) {
+            return {
+              ...img,
+              isLoading: false,
+              smileScore: 2, // Default score for timeout
+              hasWon: false
+            };
+          }
+          return img;
+        }));
+        
+        setUploadStatus('⚠️ Oracle is slow today - Try again in a few minutes!');
+        setLoading(false);
+        setTimeout(() => setUploadStatus(''), 5000);
+      }, 30000); // Reduced to 30 seconds
+      
+      // Store timeout ID to clear it if Oracle responds
+      (window as any).currentAnalysisTimeout = timeoutId;
     } catch (error) {
       console.error('Error processing photo:', error);
       setUploadStatus(error.message || 'Failed to process photo');
@@ -392,18 +466,7 @@ const App = () => {
     }
   };
 
-  const shimmerStyle = `
-    relative
-    overflow-hidden
-    before:absolute
-    before:inset-0
-    before:-translate-x-full
-    before:animate-[shimmer_2s_infinite]
-    before:bg-gradient-to-r
-    before:from-transparent
-    before:via-white/60
-    before:to-transparent
-  `;
+  const shimmerStyle = "relative overflow-hidden before:absolute before:inset-0 before:-translate-x-full before:animate-[shimmer_2s_infinite] before:bg-gradient-to-r before:from-transparent before:via-white/60 before:to-transparent";
 
   const toggleNounsFilter = () => {
     const newValue = !nounsFilterEnabled;
@@ -412,60 +475,150 @@ const App = () => {
   };
 
   return (
-    <div className="bg-yellow-100 min-h-screen">
+    <div className="bg-gradient-to-br from-yellow-100 via-pink-50 to-blue-50 min-h-screen">
       <div className="container mx-auto px-4 py-8 max-w-[1200px]">
-        <div className="bg-[#FFE5E5] border-[3px] border-black rounded-lg p-8 shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] mb-12 max-w-2xl mx-auto">
-          <h1 className="text-4xl font-black text-center mb-6 transform -rotate-2">
-            Hi, I'm Mr. Based Smiles 😁
-          </h1>
-          <h2 className="text-2xl font-bold text-center mb-6 transform rotate-1">
-             Smile and I will give you 0.001 
-            <img 
-              src="https://cryptologos.cc/logos/usd-coin-usdc-logo.png" 
-              alt="USDC" 
-              className="inline h-6 w-6 mb-1 mx-2 border-2 border-black rounded-full" 
-            />
-            on
-            <img 
-              src="https://avatars.githubusercontent.com/u/108554348?v=4" 
-              alt="Base" 
-              className="inline h-6 w-6 mb-1 mx-2 border-2 border-black rounded-full" 
-            />
-          </h2>
-          <p className="text-lg font-semibold text-center bg-[#90EE90] border-[3px] border-black rounded-md p-3 transform -rotate-1 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]">
-            Immutable ai agent living on Base, who loves big smiles!
-          </p>
+        {/* Modern Hero Section */}
+        <div className="relative mb-12">
+          <div className="bg-gradient-to-br from-[#FFE5E5] via-[#E5F3FF] to-[#F0FFF0] border-[4px] border-black rounded-2xl p-8 shadow-[12px_12px_0px_0px_rgba(0,0,0,1)] max-w-4xl mx-auto">
+            <div className="text-center space-y-6">
+              <div className="relative">
+                <h1 className="text-6xl font-black mb-2 bg-gradient-to-r from-purple-600 via-pink-600 to-blue-600 bg-clip-text text-transparent">
+                  Based Smiles AI 🤖
+                </h1>
+                <div className="absolute -top-2 -right-2 bg-yellow-400 border-2 border-black rounded-full px-3 py-1 text-sm font-bold animate-bounce">
+                  LIVE
+                </div>
+              </div>
+              
+              <div className="bg-white/90 border-[3px] border-black rounded-xl p-6 transform rotate-1 shadow-[6px_6px_0px_0px_rgba(0,0,0,1)]">
+                <h2 className="text-2xl font-bold mb-3 text-gray-800">
+                  Real-time AI Smile Detection + Crypto Rewards! 
+                </h2>
+                <div className="flex items-center justify-center gap-2 text-xl font-semibold text-gray-700">
+                  Perfect Smile = 0.001
+                  <div className="inline-flex items-center justify-center h-7 w-7 bg-blue-500 rounded-full text-white text-sm font-bold border-2 border-black">
+                    $
+                  </div>
+                  USDC on
+                  <img 
+                    src="https://avatars.githubusercontent.com/u/108554348?v=4" 
+                    alt="Base" 
+                    className="inline h-7 w-7 border-2 border-black rounded-full" 
+                  />
+                  Base
+                </div>
+              </div>
+              
+              <div className="grid grid-cols-3 gap-4 text-center">
+                <div className="bg-[#90EE90] border-[3px] border-black rounded-xl p-4 transform -rotate-2 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] transition-all duration-200">
+                  <div className="text-3xl mb-2">🎯</div>
+                  <div className="text-sm font-bold">Real-time Detection</div>
+                </div>
+                <div className="bg-[#FFB6C1] border-[3px] border-black rounded-xl p-4 transform rotate-2 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] transition-all duration-200">
+                  <div className="text-3xl mb-2">⚡</div>
+                  <div className="text-sm font-bold">Instant Rewards</div>
+                </div>
+                <div className="bg-[#87CEEB] border-[3px] border-black rounded-xl p-4 transform -rotate-1 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] transition-all duration-200">
+                  <div className="text-3xl mb-2">🔗</div>
+                  <div className="text-sm font-bold">On-Chain AI</div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div className="relative mb-6 max-w-[480px] mx-auto">
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            className="w-full h-[360px] object-cover border-[3px] border-black rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] bg-black"
-          />
-          <canvas ref={canvasRef} className="hidden" />
-          
-          <Button
-            onClick={toggleNounsFilter}
-            className={`absolute top-4 right-4 bg-white hover:bg-gray-100 text-black font-bold px-4 py-2 border-[3px] border-black rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] ${
-              nounsFilterEnabled ? 'bg-[#90EE90]' : ''
-            }`}
-          >
-            {nounsFilterEnabled ? 'Feeling Nounish 🤓' : 'Feel Nounish?'}
-          </Button>
+        {/* Enhanced Camera Interface */}
+        <div className="relative mb-8 max-w-[600px] mx-auto">
+          <div className="bg-white/50 border-[4px] border-black rounded-2xl p-6 shadow-[8px_8px_0px_0px_rgba(0,0,0,1)]">
+            <div className="relative mb-4">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                className="w-full h-[400px] object-cover border-[3px] border-black rounded-xl shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] bg-black"
+              />
+              <canvas ref={canvasRef} className="hidden" />
+              
+              {/* Real-time smile detection overlay */}
+              <CameraOverlay 
+                isSmiling={smileDetection.isSmiling}
+                confidence={smileDetection.confidence}
+                faceDetected={smileDetection.faceDetected}
+              />
+              
+              <Button
+                onClick={toggleNounsFilter}
+                className={`absolute top-4 right-4 bg-white hover:bg-gray-100 text-black font-bold px-3 py-2 border-[3px] border-black rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] text-sm transition-all duration-200 hover:-translate-y-1 ${
+                  nounsFilterEnabled ? 'bg-[#90EE90]' : ''
+                }`}
+              >
+                {nounsFilterEnabled ? '🤓 Nounish' : '🤓 Nouns?'}
+              </Button>
+            </div>
+            
+            {/* Real-time Smile Detection Meter */}
+            <div className="bg-white/90 border-[3px] border-black rounded-xl p-4 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] mb-4">
+              <SmileMeter 
+                confidence={smileDetection.confidence}
+                isSmiling={smileDetection.isSmiling}
+                faceDetected={smileDetection.faceDetected}
+              />
+            </div>
+          </div>
         </div>
-        <div className="text-center mb-8 flex justify-center gap-4">
+        <div className="text-center mb-8">
           {authenticated && (
-            <div className="text-center mb-8">
+            <div className="flex flex-col items-center gap-4">
               <Button
                 onClick={capturePhoto}
-                disabled={loading}
-                className="bg-[#90EE90] hover:bg-[#7CDF7C] text-black font-bold px-6 py-3 border-[3px] border-black rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]"
+                disabled={loading || !smileDetection.faceDetected || !contract}
+                className={`
+                  text-black font-bold px-10 py-5 border-[4px] border-black rounded-xl text-lg
+                  shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] transition-all duration-300
+                  ${smileDetection.isSmiling && smileDetection.confidence >= 60 && contract
+                    ? 'bg-[#90EE90] hover:bg-[#7CDF7C] animate-pulse scale-105' 
+                    : 'bg-[#FFB6C1] hover:bg-[#FFA0B4]'
+                  }
+                  ${loading || !contract ? 'opacity-70' : 'hover:-translate-y-2 hover:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)]'}
+                `}
               >
-                <Camera className="mr-2" />
-                Capture Smile!
+                <Camera className="mr-3 w-6 h-6" />
+                {!contract 
+                  ? '🔄 Connecting to Base...' 
+                  : smileDetection.isSmiling && smileDetection.confidence >= 60 
+                    ? '📸 Capture Perfect Smile!' 
+                    : '😊 Smile to Enable Capture'
+                }
               </Button>
+              
+              {/* Enhanced Real-time feedback */}
+              <div className="space-y-2">
+                {smileDetection.faceDetected && (
+                  <div className={`
+                    px-4 py-2 rounded-full border-2 border-black font-bold text-sm transition-all duration-300
+                    ${smileDetection.confidence >= 80 ? 'bg-green-400 animate-bounce' : 
+                      smileDetection.confidence >= 60 ? 'bg-blue-400' :
+                      smileDetection.confidence >= 40 ? 'bg-yellow-400' : 'bg-red-400'}
+                  `}>
+                    {smileDetection.confidence >= 80 && "🎯 Perfect smile detected!"}
+                    {smileDetection.confidence >= 60 && smileDetection.confidence < 80 && "😊 Great smile!"}
+                    {smileDetection.confidence >= 40 && smileDetection.confidence < 60 && "🙂 Good smile!"}
+                    {smileDetection.confidence < 40 && "😐 Try smiling bigger!"}
+                  </div>
+                )}
+                
+                {!smileDetection.faceDetected && contract && (
+                  <div className="px-4 py-2 rounded-full border-2 border-black font-bold text-sm bg-gray-300 animate-pulse">
+                    👀 Position your face in the camera
+                  </div>
+                )}
+                
+                {!contract && (
+                  <div className="px-4 py-2 rounded-full border-2 border-black font-bold text-sm bg-orange-300 animate-pulse">
+                    🔄 Initializing smart contract...
+                  </div>
+                )}
+              </div>
             </div>
           )}
           {authenticated ? (
@@ -481,9 +634,9 @@ const App = () => {
             <div className="text-center mb-4">
               <Button
                 onClick={login}
-                className="bg-[#90EE90] hover:bg-[#7CDF7C] text-black font-bold px-6 py-3 border-[3px] border-black rounded-lg shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]"
+                className="bg-[#90EE90] hover:bg-[#7CDF7C] text-black font-bold px-8 py-4 border-[4px] border-black rounded-xl shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] hover:-translate-y-2 hover:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] transition-all duration-300 text-lg"
               >
-                Connect Wallet to Smile
+                🔗 Connect Wallet to Start Smiling
               </Button>
             </div>
           )}
